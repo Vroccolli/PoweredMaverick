@@ -10,7 +10,7 @@ def export(native, importer):
     target = ROOT / "Runtime/PoweredUp"
     source = native / "local"
     files = {name: source/name for name in DLLS}
-    files.update({"PoweredUp.exe": source/"AllCharacters.exe", "pspdecrypt.exe": importer})
+    files.update({"pspdecrypt.exe": importer})
     for path in files.values():
         if not path.is_file():
             raise FileNotFoundError(path)

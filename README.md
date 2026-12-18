@@ -13,6 +13,23 @@ Extract the complete ZIP into a writable folder. Put either or both original, un
 
 The player works offline. Keep Runtime alongside the launcher. Windows Media Foundation and the Visual C++ x64 runtime may be required.
 
+## Render resolution
+
+Choose the internal resolution on each game card. The launcher remembers your choices locally.
+
+| Scale | Internal resolution |
+| --- | --- |
+| 1x | 480 × 272 |
+| 2x | 960 × 544 |
+| 3x HD | 1440 × 816 |
+| 4x Full HD | 1920 × 1088 |
+
+Powered Up defaults to Auto. It starts at 3x and steps down for the rest of the session if 10 of 16 consecutive 3D updates take over 24 ms. F4 switches to manual scaling for the session. Pick fixed 3x or 4x to keep HD throughout gameplay. Higher scales can slow gameplay and sound on this CPU renderer. Menus, movies, sprites and textures retain their original source detail.
+
+Maverick Hunter X defaults to 3x. Resize or maximize the window to fit your display. The renderer preserves the original aspect ratio. Try a lower setting if gameplay slows.
+
+## Controls and saves
+
 **Powered Up** verifies the disc and prepares the game executable, modules and two Media Engine files from its bundled update. The first launch takes longer. The 589 generated files stay in Cache\ULUS10091. Keep the ISO in place for gameplay. If a file is missing or damaged, the launcher recreates the cache and preserves the old directory with an .old suffix. You can remove Cache with the games closed. Keep your saves in Saves\PoweredUp\test-profile.
 
 Enter starts or pauses. Use the arrows to move, X to jump or confirm, A to fire and Z to cancel. Press Q at Stage Select, then Up and X to save.
@@ -31,6 +48,7 @@ Run build.cmd on Windows x64 with the .NET Framework 4.x compiler. To assemble t
     git clone --depth 1 --branch v1.3.1 https://github.com/madler/zlib.git local/zlib
     python native/build_importer.py
     python native/export_powered.py ../PoweredUpNative local/import-build/pspdecrypt.exe
+    python native/build_powered.py
     python native/build_maverick.py
     build.cmd
     python native/package.py

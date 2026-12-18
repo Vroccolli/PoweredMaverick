@@ -16,6 +16,37 @@ class Launcher : Form {
         public Color Accent;
         public Label Status;
         public Button Play;
+        public ComboBox Scale;
+
+        public void AddResolution(Panel card) {
+            var path=Path.Combine(Home,"Saves",Name,"resolution.txt");
+            int scale=Powered ? 5 : 3;
+            try {
+                int saved;
+                if (File.Exists(path) && int.TryParse(File.ReadAllText(path),out saved) && saved>=1 && saved<=(Powered ? 5 : 4))
+                    scale=saved;
+            } catch (IOException) { }
+              catch (UnauthorizedAccessException) { }
+            Scale=new ComboBox {
+                DropDownStyle=ComboBoxStyle.DropDownList, FlatStyle=FlatStyle.Flat,
+                Font=new Font("Segoe UI",15,FontStyle.Regular,GraphicsUnit.Pixel),
+                ForeColor=Color.White, BackColor=Color.FromArgb(47,62,85),
+                Bounds=new Rectangle(22,164,306,30), AccessibleName=Title+" render resolution"
+            };
+            for (int i=1;i<=4;i++) Scale.Items.Add(i+"x     "+480*i+" x "+272*i+
+                (i==1 ? "     Original" : i==3 ? "     HD" : i==4 ? "     Full HD" : ""));
+            if (Powered) Scale.Items.Add("Auto     Up to 3x HD");
+            Scale.SelectedIndex=scale-1;
+            Scale.SelectionChangeCommitted += delegate {
+                try {
+                    Directory.CreateDirectory(Path.GetDirectoryName(path));
+                    File.WriteAllText(path,(Scale.SelectedIndex+1).ToString());
+                } catch (Exception e) {
+                    MessageBox.Show("Resolution applies to this session only. "+e.Message,"PoweredMaverick");
+                }
+            };
+            card.Controls.Add(Scale);
+        }
         public bool Busy;
         public bool Powered { get { return Name=="PoweredUp"; } }
 
@@ -43,6 +74,7 @@ class Launcher : Form {
                 WorkingDirectory=work, UseShellExecute=false, CreateNoWindow=true,
                 RedirectStandardOutput=true, RedirectStandardError=true
             };
+            start.EnvironmentVariables[Powered ? "POWEREDUP_RENDER_SCALE" : "MHX_RENDER_SCALE"]=Scale.SelectedIndex==4 ? "auto" : (Scale.SelectedIndex+1).ToString();
             if (Powered) start.EnvironmentVariables["POWEREDUP_WINDOW"]="1";
             return "Ready  /  Native Windows";
         }
@@ -108,7 +140,7 @@ class Launcher : Form {
         StartPosition=FormStartPosition.CenterScreen;
         FormBorderStyle=FormBorderStyle.FixedSingle;
         MaximizeBox=false;
-        ClientSize=new Size(780,406);
+        ClientSize=new Size(780,464);
         BackColor=Color.FromArgb(12,18,31);
         var muted=Color.FromArgb(177,193,215);
         Caption(this,Text,26,19,30,Color.White,true);
@@ -118,18 +150,20 @@ class Launcher : Form {
         };
         int left=30;
         foreach (var g in games) {
-            var card=new Panel { Bounds=new Rectangle(left,92,350,250), BackColor=Color.FromArgb(26,37,56) };
+            var card=new Panel { Bounds=new Rectangle(left,92,350,308), BackColor=Color.FromArgb(26,37,56) };
             Controls.Add(card);
             card.Controls.Add(new Panel { Dock=DockStyle.Top, Height=4, BackColor=g.Accent });
             Caption(card,"MEGA MAN    /    " + g.Id,20,23,13,g.Accent,true);
             Caption(card,g.Title,18,48,29,Color.White,true);
             Caption(card,@"ISOs\" + g.Iso,20,98,15,muted);
-            g.Status=Caption(card,"",20,143,15,Color.White);
-            g.Play=ActionButton(card,"Play",22,184,306,g.Accent);
+            Caption(card,"RENDER RESOLUTION",20,138,12,muted,true);
+            g.AddResolution(card);
+            g.Status=Caption(card,"",20,207,15,Color.White);
+            g.Play=ActionButton(card,"Play",22,243,306,g.Accent);
             g.Play.Click += delegate { Launch(g); };
             left+=370;
         }
-        Caption(this,"Use your own US PSP discs. Open the ISO folder for setup instructions.",28,362,15,muted);
+        Caption(this,"Use your own US PSP discs. Open the ISO folder for setup instructions.",28,420,15,muted);
         Activated += delegate { RefreshGames(); };
         RefreshGames();
     }
@@ -151,6 +185,7 @@ class Launcher : Form {
         if (start==null) { RefreshGames(); return; }
         g.Busy=true;
         g.Play.Enabled=false;
+        g.Scale.Enabled=false;
         try {
             g.Status.Text="Checking disc and preparing files...";
             await Task.Run(() => g.Verify(disc));
@@ -158,7 +193,7 @@ class Launcher : Form {
             int code=await Task.Run(() => g.Run(start));
             if (code!=0) MessageBox.Show(g.Title+" exited with code "+code+". See "+start.WorkingDirectory,Text);
         } catch(Exception e) { MessageBox.Show(e.Message,Text); }
-        finally { g.Busy=false; RefreshGames(); }
+        finally { g.Scale.Enabled=true; g.Busy=false; RefreshGames(); }
     }
 
     [STAThread]
@@ -172,7 +207,7 @@ class Launcher : Form {
                     string disc;
                     ProcessStartInfo start;
                     string status=g.Resolve(out disc,out start,smoke);
-                    Console.WriteLine(g.Title+"  "+status+"  "+disc);
+                    Console.WriteLine(g.Title+"  "+status+"  "+g.Scale.SelectedItem+"  "+disc);
                     if (start==null) { missing++; continue; }
                     try {
                         g.Verify(disc);

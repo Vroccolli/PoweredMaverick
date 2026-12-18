@@ -1,5 +1,6 @@
 """Build the portable Windows host with the project's translated object files."""
 from pathlib import Path
+import hd
 import shutil
 import subprocess
 
@@ -14,10 +15,6 @@ stage.mkdir(parents=True, exist_ok=True)
 for header in src.glob('*.h'):
     if header.name != 'disc.h':
         shutil.copyfile(header,stage/header.name)
-raster=stage/'raster.h'
-marker='static void capture_frame(unsigned offset) {'
-assert marker in raster.read_text()
-raster.write_text(raster.read_text().replace(marker,marker+' return;'))
 host = (src/'host.c').read_text()
 a = host.index('    HRSRC res=')
 b = host.index('#endif', a)
@@ -28,6 +25,7 @@ assert '_wfopen(DISC_PATH,' not in disc
 (stage/'host.c').write_text(host)
 (stage/'disc.h').write_text(disc)
 shutil.copyfile(root/'native/module.h',stage/'module.h')
+hd.apply(stage)
 # Use the project compiler and libraries without replacing the developer build.
 cmd = next(line for line in (src/'link.cmd').read_text().splitlines() if line.startswith('cl '))
 cmd = cmd.replace(r'..\host.c', f'/I"{src}" "{stage / "host.c"}"').replace('image.res ', '')
