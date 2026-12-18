@@ -1,6 +1,7 @@
 """Link the existing relative-save Windows campaign with an adaptive game view."""
 from pathlib import Path
 import re
+import gpu_build
 import subprocess
 
 root=Path(__file__).resolve().parents[1]
@@ -19,6 +20,18 @@ def patch(old,new):
 
 code=code.replace('#include "../../', '#include "')
 patch('#include "frame_rate.hpp"', '#include "frame_rate.hpp"\n#include "auto_scale.hpp"')
+# Keep Windows scanout conversion off the scalar per-pixel hot path.
+a=code.index('            for (int x = 0; x < width*scale; ++x)')
+b=code.index('\n            }',a)+len('\n            }')
+code=code[:a]+"""            for(int x=0;x<width*scale;x+=4){
+                auto c=_mm_loadu_si128((const __m128i*)(row+x*4));
+                auto g=_mm_and_si128(c,_mm_set1_epi32(0xff00));
+                auto r=_mm_slli_epi32(_mm_and_si128(c,_mm_set1_epi32(255)),16);
+                auto b=_mm_and_si128(_mm_srli_epi32(c,16),_mm_set1_epi32(255));
+                _mm_storeu_si128((__m128i*)(pixels_.data()+y*width*scale+x),
+                                 _mm_or_si128(g,_mm_or_si128(r,b)));
+            }"""+code[b:]
+code='#include <emmintrin.h>\n'+code
 patch('    FrameRate fps_;','    FrameRate fps_;\n    AutoScale adaptive_;')
 patch('        resolution(overrideScale?', '''        adaptive_.enabled=overrideScale && std::string(overrideScale)=="auto";
         resolution(adaptive_.enabled?3:overrideScale?''')
@@ -46,9 +59,10 @@ for kind in ['main','imports','service']:
         raise FileNotFoundError(name)
     link=re.sub(r'(?:"[^"\n]*'+re.escape(name)+r'"|'+re.escape(name)+r')',
                 lambda m: '"'+(objects/name).as_posix()+'"',link)
+link=gpu_build.configure(src,stage,link)
 (stage/'link.rsp').write_text(link)
 vc=next(line for line in (src.parent/'MaverickHunterXRecomp/link.cmd').read_text().splitlines() if line.startswith('if not defined'))
-(stage/'build.cmd').write_text(f'@echo off\n{vc}\ncl @"{stage / "view.rsp"}" || exit /b 1\nlink @"{stage / "link.rsp"}" || exit /b 1\n')
+(stage/'build.cmd').write_text(f'@echo off\n{vc}\ncl @"{stage / "gpu.rsp"}" || exit /b 1\ncl @"{stage / "view.rsp"}" || exit /b 1\nlink @"{stage / "link.rsp"}" || exit /b 1\n')
 subprocess.run([str(stage/'build.cmd')],cwd=local,check=True)
 out.mkdir(parents=True,exist_ok=True)
 (stage/'PoweredUp.exe').replace(out/'PoweredUp.exe')
