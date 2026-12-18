@@ -1,0 +1,3 @@
+Runtime/** -text
+*.exe -text
+native/disc-index.tsv -text whitespace=cr-at-eol
