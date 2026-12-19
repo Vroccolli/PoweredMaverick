@@ -62,3 +62,48 @@ float4 ps(Pixel p):SV_Target {
     if(flags&16) c.a=min(255,c.a*2);
     return c/255;
 }
+
+// Keep the HD surface resident. Read one color/stencil and depth sample per
+// guest pixel, with the same center sample as the software path.
+Texture2D<float4> image : register(t1);
+Texture2D<float> depthImage : register(t2);
+Texture2D<uint2> stencilImage : register(t3);
+RWTexture2D<uint2> snapshot : register(u0);
+[numthreads(16, 8, 1)]
+void resolvePage(uint3 tid:SV_DispatchThreadID) {
+    uint w,h;
+    image.GetDimensions(w,h);
+    uint s=h/272;
+    int3 at=int3(tid.xy*s+s/2,0);
+    uint3 c=(uint3)round(image.Load(at).rgb*255);
+    uint st=stencilImage.Load(at).y;
+    uint z=(uint)round(depthImage.Load(at)*16777215);
+    snapshot[tid.xy]=uint2(c.r|(c.g<<8)|(c.b<<16)|(st<<24),z>>8);
+}
+struct Screen {float4 pos:SV_Position;float2 uv:TEXCOORD;};
+Screen screenVertex(uint id:SV_VertexID) {
+    Screen o;
+    float2 xy=float2((id<<1)&2,id&2);
+    o.uv=xy;
+    o.pos=float4(xy*float2(2,-2)+float2(-1,1),0,1);
+    return o;
+}
+cbuffer Overlay:register(b0) { uint rightEdge,bottomEdge,fps10,showRate; };
+float4 screenPixel(Screen p):SV_Target {
+    int2 at=int2(p.pos.xy)-int2(rightEdge-92,bottomEdge-32);
+    if(showRate && all(at>=0) && all(at<int2(82,22))) {
+        // 3x5 glyphs for the frame rate, decimal point and FPS suffix.
+        uint glyphs[15]={31599,11415,29671,29647,23497,31183,31215,29257,31727,31695,2,31268,31716,31183,0};
+        uint code[9]={fps10>=1000?fps10/1000%10:14,fps10>=100?fps10/100%10:14,
+                     fps10/10%10,10,fps10%10,14,11,12,13};
+        at-=int2(5,6);
+        if(all(at>=0) && all(at<int2(72,10)) && at.x%8<6){
+            uint index=14-(at.y/2*3+(at.x%8)/2);
+            if((glyphs[code[at.x/8]]>>index)&1)return float4(.58,1,.78,1);
+        }
+        return float4(.04,.075,.125,1);
+    }
+    uint w,h;image.GetDimensions(w,h);
+    int2 xy=min(int2(p.uv*float2(w*480/512,h)),int2(w*480/512-1,h-1));
+    return float4(image.Load(int3(xy,0)).rgb,1);
+}

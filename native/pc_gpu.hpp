@@ -138,7 +138,7 @@ struct Device {
     ComPtr<ID3D11RasterizerState> raster;
     ComPtr<ID3D11Buffer> vb,atlas;
     ComPtr<ID3D11ShaderResourceView> srv;
-    ComPtr<ID3D11Texture2D> color,depth,readColor,readDepth,initial;
+    ComPtr<ID3D11Texture2D> color,depth,readColor,initial;
     ComPtr<ID3D11RenderTargetView> rtv;
     ComPtr<ID3D11DepthStencilView> dsv;
     std::unordered_map<std::string,ComPtr<ID3D11BlendState>> blends;
@@ -177,6 +177,7 @@ struct Device {
         ctx->VSSetShader(vs.Get(),nullptr,0);ctx->PSSetShader(ps.Get(),nullptr,0);
         ComPtr<IDXGIDevice> dx;ComPtr<IDXGIAdapter> adapter;DXGI_ADAPTER_DESC desc{};
         ok(dev.As(&dx));ok(dx->GetAdapter(&adapter));ok(adapter->GetDesc(&desc));
+        initDisplay();
         fprintf(stderr,"GPU Direct3D 11: %ls\n",desc.Description);
     }
     void resize(U s) {
@@ -184,16 +185,8 @@ struct Device {
         ctx->OMSetRenderTargets(0,nullptr,nullptr);
         D3D11_TEXTURE2D_DESC t{};
         t.Width=512*s;t.Height=272*s;t.MipLevels=t.ArraySize=t.SampleDesc.Count=1;
-        auto allocate=[&](auto& surface,auto& staging,DXGI_FORMAT fmt,U bind){
-            t.Format=fmt;t.Usage=D3D11_USAGE_DEFAULT;t.BindFlags=bind;t.CPUAccessFlags=0;
-            ok(dev->CreateTexture2D(&t,nullptr,surface.ReleaseAndGetAddressOf()));
-            t.Usage=D3D11_USAGE_STAGING;t.BindFlags=0;t.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
-            ok(dev->CreateTexture2D(&t,nullptr,staging.ReleaseAndGetAddressOf()));
-        };
-        allocate(color,readColor,DXGI_FORMAT_R8G8B8A8_UNORM,D3D11_BIND_RENDER_TARGET);
-        allocate(depth,readDepth,DXGI_FORMAT_R24G8_TYPELESS,D3D11_BIND_DEPTH_STENCIL);
-        ok(dev->CreateRenderTargetView(color.Get(),nullptr,rtv.ReleaseAndGetAddressOf()));
-        t.Usage=D3D11_USAGE_DEFAULT;t.CPUAccessFlags=0;
+        makePages(t);
+        t.Format=DXGI_FORMAT_R24G8_TYPELESS;
         ok(dev->CreateTexture2D(&t,nullptr,initial.ReleaseAndGetAddressOf()));
         D3D11_DEPTH_STENCIL_VIEW_DESC ds{};
         ds.Format=DXGI_FORMAT_D24_UNORM_S8_UINT;ds.ViewDimension=D3D11_DSV_DIMENSION_TEXTURE2D;
@@ -263,9 +256,12 @@ struct Device {
         ~Read(){ctx->Unmap(tex,0);}
         const U* row(U y)const{return (const U*)((const BYTE*)map.pData+y*map.RowPitch);}
     };
+#include "pc_present.inc"
     void render(std::span<const uint8_t> ram,U target,const GeClearJob* first){
         auto& display=hires::display;
         resize(display.scale);
+        U page=target/hires::page;
+        color=pages[page];rtv=pageTarget[page];
         upload(vb,vcap,scene.vertices.data(),scene.vertices.size()*sizeof(Vertex),D3D11_BIND_VERTEX_BUFFER);
         upload(atlas,acap,scene.words.data(),scene.words.size()*4,D3D11_BIND_SHADER_RESOURCE);
         U stride=sizeof(Vertex),offset=0;
@@ -282,6 +278,13 @@ struct Device {
         display.ram.resize(0x154000*scale*scale);
         auto pixels=(U*)(display.ram.data()+target*scale*scale);
         if(clears){
+            // Clear the entire allocation in hardware. Unsampled padding
+            // remains untouched in guest memory when writtenWidth is 480.
+            float rgba[4]{};
+            for(int i=0;i<3;i++)rgba[i]=mesh::ch(first->color,i)/255.f;
+            ctx->ClearRenderTargetView(rtv.Get(),rgba);
+            ctx->ClearDepthStencilView(dsv.Get(),D3D11_CLEAR_DEPTH|D3D11_CLEAR_STENCIL,
+                                       first->depth/65535.f,BYTE(first->color>>24));
             if(!fastClears++)fprintf(stderr,"GPU skipped initial upload, visible columns %u\n",writtenWidth);
         } else {
             // Pack depth and stencil while expanding the row, then replicate rows
@@ -317,26 +320,60 @@ struct Device {
             ctx->CopyResource(depth.Get(),initial.Get());
         }
         ctx->OMSetRenderTargets(1,rtv.GetAddressOf(),dsv.Get());
-        for(auto& batch:scene.batches){bind(batch.mode);ctx->Draw(batch.count,batch.start);}
+        for(auto& batch:scene.batches){
+            // A clear is six vertices and can share a batch with later draws.
+            U skip=clears && !batch.start?6:0;
+            if(batch.count==skip)continue;
+            bind(batch.mode);
+            ctx->Draw(batch.count-skip,batch.start+skip);
+        }
         ctx->OMSetRenderTargets(0,nullptr,nullptr);
-        ctx->CopyResource(readColor.Get(),color.Get());ctx->CopyResource(readDepth.Get(),depth.Get());
-        Read rgb(ctx.Get(),readColor.Get()),ds(ctx.Get(),readDepth.Get());
+        snapshotPage(page);
+        Read data(ctx.Get(),download.Get());
         auto guest=(U*)(const_cast<BYTE*>(ram.data())+target);
         auto depth16=(uint16_t*)(const_cast<BYTE*>(ram.data())+0x110000);
-        if(scale>1)
-            for(U y=0;y<272*scale;y++)memcpy(pixels+512*scale*y,rgb.row(y),480*scale*4);
-        // Preserve the PSP color, stencil and depth pages from the same draw.
         for(U y=0;y<272;y++){
-            U row=y*scale+scale/2;
-            auto src=rgb.row(row),d=ds.row(row);
+            auto in=data.row(y);
             for(U x=0;x<writtenWidth;x++){
-                U i=x*scale+scale/2;
-                guest[y*512+x]=(src[i]&0xffffff)|(d[i]&0xff000000);
-                depth16[y*512+x]=uint16_t(d[i]>>8);
+                guest[y*512+x]=in[2*x];
+                depth16[y*512+x]=uint16_t(in[2*x+1]);
             }
         }
+        if(!direct && scale>1)capture(page,pixels,512*scale,false);
+        retained[page]=direct;
     }
 };
+static Device* active=nullptr;
+// Called only after the scanout matches the saved native page byte-for-byte.
+int pageFor(U address){
+    U p=(address-0x04000000)/hires::page;
+    return active && p<2 && active->direct && active->retained[p] &&
+           active->scale==hires::display.scale?int(p):-1;
+}
+void capturePage(int page,U* target){
+    active->capture(page,target,480*active->scale,true);
+}
+bool showPage(HWND window,int page,U w,U h,float fps,bool show,U* pixels){
+    if(!active || !active->direct)return false;
+    try{
+        active->displayPage(window,page,w,h,fps,show);
+        return true;
+    } catch(const std::exception& e){
+        fprintf(stderr,"GPU display fallback: %s\n",e.what());
+        active->direct=false;
+        active->back.Reset();active->chain.Reset();
+        try{
+            capturePage(page,pixels);
+            for(U i=0;i<2;i++)if(active->retained[i]){
+                U s=active->scale;
+                active->capture(i,(U*)(hires::display.ram.data()+i*hires::page*s*s),512*s,false);
+            }
+        } catch(...){
+            for(auto& ref:hires::display.reference)ref.clear();
+        }
+        return false;
+    }
+}
 inline void resolve_cpu(std::span<const uint8_t> ram,U target){
     auto& screen=hires::display;
     U s=screen.scale;
@@ -357,6 +394,8 @@ bool draw(const Work& work,std::span<const uint8_t> ram,U target){
     if(disabled)return false;
     try{
         static Device gpu;
+        active=&gpu;
+        gpu.retained[target/hires::page]=false;
         gpu.scene.reset(target);
         for(auto& job:work)std::visit([&](auto& value){gpu.scene.add(value);},job);
         if(gpu.scene.vertices.empty())return false;
@@ -369,7 +408,7 @@ bool draw(const Work& work,std::span<const uint8_t> ram,U target){
             fprintf(stderr,"GPU draw %u: %ux%u, %zu batches, %u uploads skipped\n",count,480*gpu.scale,272*gpu.scale,gpu.scene.batches.size(),gpu.fastClears);
         return true;
     } catch(const std::exception& e){
-        fprintf(stderr,"GPU fallback: %s\n",e.what());disabled=true;return false;
+        fprintf(stderr,"GPU fallback: %s\n",e.what());disabled=true;active=nullptr;for(auto& ref:hires::display.reference)ref.clear();return false;
     }
 }
 }

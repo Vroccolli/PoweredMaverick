@@ -32,9 +32,11 @@ Maverick Hunter X defaults to 3x. Resize or maximize the window to fit your disp
 
 The Windows host uses Direct3D 11 hardware for supported 3D scenes at all four scales. No external shader files are needed. The GPU draws the model, sprite and clear commands in order. The host samples the resulting color, stencil and depth buffers at PSP resolution for game memory. This avoids drawing the same scene a second time. At even scales the sample is the lower-right of the two central rows and columns. Some edges and blends can differ from the original software renderer.
 
-The CPU still runs the game logic, prepares geometry, handles menus and copies the result for Windows display. Unsupported lists use the original resolution. If Direct3D initialization or rendering fails, the host uses software rasterization. Set the environment variable POWEREDUP_CPU_ONLY=1 before launching to force software rendering for troubleshooting. After closing the game, check Saves/PoweredUp/error.log for the adapter name, GPU draw counts or a fallback reason. The title menu alone may not trigger a GPU draw.
+For supported HD scenes, Windows keeps both display pages on the GPU. A compute shader returns a 512 x 272 snapshot to game memory, including the row padding. When the game displays an unchanged page, Direct3D presents the HD texture directly. Set POWEREDUP_LEGACY_DISPLAY=1 to troubleshoot display issues using the older Windows presentation path.
 
-Maverick Hunter X uses a separate single-pass software renderer.
+The CPU runs the game logic, batches consecutive matrix updates, prepares geometry and handles menus. Unsupported lists use the original resolution. If Direct3D initialization or rendering fails, the host uses software rasterization. Set the environment variable POWEREDUP_CPU_ONLY=1 before launching to force software rendering for troubleshooting. After closing the game, check Saves/PoweredUp/error.log for the adapter name, GPU draw counts or a fallback reason. The title menu alone may not trigger a GPU draw.
+
+Maverick Hunter X uses a separate single-pass software renderer. At HD scales it reuses decoded sprite rows and repeated texture samples within each rectangle. Blending still uses each destination pixel.
 
 ## Controls and saves
 

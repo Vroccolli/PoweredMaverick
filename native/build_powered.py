@@ -42,6 +42,27 @@ patch('        if(!saved)title+=', '''        if(adaptive_.enabled)title+=L" - A
 patch('        pending_frame_ = true;', '''        const int chosen=adaptive_.next(hires::display.scale,dib_.bmiHeader.biWidth>width);
         if(chosen!=hires::display.scale)resolution(chosen,false);
         pending_frame_ = true;''')
+patch('#include <windows.h>', '''#include <windows.h>
+namespace poweredup::pcgpu {
+int pageFor(unsigned);
+void capturePage(int,unsigned*);
+bool showPage(HWND,int,unsigned,unsigned,float,bool,unsigned*);
+}''')
+patch('    FrameRate fps_;','    FrameRate fps_;\n    int gpuPage_=-1;')
+patch('        if (surface.address == 0)', '        gpuPage_=-1;\n        if (surface.address == 0)')
+patch('        pixels_.resize(width*height*scale*scale);','''        pixels_.resize(width*height*scale*scale);
+        gpuPage_=hd?pcgpu::pageFor(address):-1;
+        if(gpuPage_>=0)return;''')
+patch('        GetClientRect(window, &area);','''        GetClientRect(window, &area);
+        if(gpuPage_>=0 && area.right && area.bottom){
+            if(pcgpu::showPage(window,gpuPage_,area.right,area.bottom,float(fps_.rate),fps_.visible,pixels_.data())){
+                if(pending_frame_)fps_.presented();
+                pending_frame_=false;
+                EndPaint(window,&paint);
+                return;
+            }
+            gpuPage_=-1;
+        }''')
 (stage/'view.cpp').write_text(code)
 opts=(fast/'pad_view.rsp').read_text().split(' pad_view.cpp')[0]
 opts+=f' /I"{src}" /I"{root / "native"}" /Fo"{stage / "view.obj"}" "{stage / "view.cpp"}"'

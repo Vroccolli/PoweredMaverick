@@ -20,6 +20,7 @@ code=code.replace('        MSG msg{};', '''        static unsigned tick=0,index=
 code=code.replace('return construction_ ? construction_input(state) : state;',r'''
         timing<<tick<<','<<std::chrono::duration_cast<std::chrono::microseconds>(FrameRate::Clock::now()-start).count()<<','<<dib_.bmiHeader.biWidth<<','<<-dib_.bmiHeader.biHeight<<'\n';
         if(tick==4600){
+            if(gpuPage_>=0)pcgpu::capturePage(gpuPage_,pixels_.data());
             std::ofstream("display.bgra",std::ios::binary).write(reinterpret_cast<const char*>(pixels_.data()),pixels_.size()*4);
             runtime.stop("user closed native game window");
         }
@@ -46,5 +47,12 @@ log=(d/'log').read_text(errors='replace')
 print(log[-750:])
 rows=[list(map(int,l.split(','))) for l in (d/'timing.csv').read_text().splitlines()]
 if len(rows)!=4600 or 'GPU draw 1200:' not in log or 'GPU fallback:' in log:raise SystemExit('Incomplete GPU run')
+if scale in ('2','3','4') and not os.getenv('POWEREDUP_LEGACY_DISPLAY'):
+ if 'GPU direct display 1000' not in log or 'GPU display fallback:' in log:
+  raise SystemExit('Direct HD presentation failed')
+ if rows[-1][2:]!=[480*int(scale),272*int(scale)]:
+  raise SystemExit('Unexpected final HD resolution')
+if (d/'display.bgra').stat().st_size!=4*rows[-1][2]*rows[-1][3]:
+ raise SystemExit('Incorrect capture size')
 print('Gameplay ms per update:',(rows[-1][1]-rows[3199][1])/1400000)
 print('Final resolution',rows[-1][2:])

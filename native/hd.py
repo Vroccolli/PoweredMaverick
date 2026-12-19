@@ -45,6 +45,40 @@ def apply(stage):
     ])
     raster = stage/'raster.h'
     code = raster.read_text().split('static void capture_frame(', 1)[0]
+    # Cache only within one rectangle. At 1x the texture may alias guest VRAM.
+    code = code.replace("    for(unsigned shift=0;shift<24;shift+=8) {", """
+    if(!alpha) return dst;
+    if(alpha==255) return (src&0xffffff)|(dst&0xff000000);
+    for(unsigned shift=0;shift<24;shift+=8) {""",1)
+    start = code.index('    for(int y=',code.index('static int textured_rect('))
+    code = code[:start] + """
+    int left=max(0,min(a.x,b.x)), right=min(pc_width,max(a.x,b.x));
+    int top=max(0,min(a.y,b.y)), bottom=min(pc_height,max(a.y,b.y));
+    if(left>=right || top>=bottom) return 1;
+    int coord[480*4];
+    unsigned row[480*4];
+    for(int x=left;x<right;x++)
+        coord[x]=(int)(a.u+(x+0.5-a.x)*(b.u-a.u)/(b.x-a.x));
+    int last=0;
+    for(int y=top;y<bottom;y++){
+        int v=(int)(a.v+(y+0.5-a.y)*(b.v-a.v)/(b.y-a.y));
+        if(pc_scale==1){
+            for(int x=left;x<right;x++) sample_pixel(&t,x,y,coord[x],v,b.color);
+            continue;
+        }
+        if(y==top || v!=last){
+            unsigned pixel=0;
+            for(int x=left;x<right;x++){
+                if(x==left || coord[x]!=coord[x-1]) pixel=texel(&t,coord[x],v,b.color);
+                row[x]=pixel;
+            }
+            last=v;
+        }
+        unsigned *dst=t.fb+y*pc_stride;
+        if(!ge_state[0x21]) memcpy(dst+left,row+left,(right-left)*sizeof(unsigned));
+        else for(int x=left;x<right;x++) dst[x]=over_pixel(row[x],dst[x]);
+    }
+""" + code[code.index('    return 1;\n}',start):]
     raster.write_text(code + """
 static void capture_frame(unsigned offset) {
     if(game_window || ge_done!=limit || !getenv("MHX_TEST_FRAME")) return;
