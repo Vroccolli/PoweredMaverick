@@ -1,0 +1,137 @@
+#version 450
+// A workgroup covers 8x8 output samples. Each native tile's ordered list
+// is shared by S*S workgroups. No inter-workgroup blending or atomics.
+layout(local_size_x=8,local_size_y=8) in;
+layout(std430,binding=0) readonly buffer Scene {uint w[];};
+layout(std430,binding=1) writeonly buffer Image {uint rgba[];};
+
+uint channel(uint n,uint k){return (n>>(8*k))&255;}
+uvec4 unpack4(uint v){return (uvec4(v)>>uvec4(0,8,16,24))&255;}
+uint rgb(uvec3 v){return v.r|(v.g<<8)|(v.b<<16);}
+bool test(uint f,uint a,uint b){
+    f &= 7;
+    return f==1 || (f==2 && a==b) || (f==3 && a!=b) || (f==4 && a<b)
+           || (f==5 && a<=b) || (f==6 && a>b) || (f==7 && a>=b);
+}
+uint coord(int value,uint extent,bool clip){
+    return clip?uint(clamp(value,0,int(extent)-1)):uint(value)&(extent-1);
+}
+vec4 lerp4(vec4 a,vec4 b,float t){
+    precise vec4 direct=t*b+(1-t)*a;
+    vec4 x=fma(vec4(t),b-a,a);
+    x=mix(max(x,b),min(x,b),greaterThan(b,a));
+    return mix(t==1?b:x,direct,equal(min(a,b),vec4(0)));
+}
+vec4 texel(uint s,vec2 uv){
+    uint base=w[s],width=w[s+1],height=w[s+2],mode=w[s+3];
+    bool linear=(mode&2)!=0,cx=(mode&1)!=0,cy=(mode&256)!=0;
+    precise vec2 p=uv-(linear?0.5:0.0);
+    ivec2 ij=ivec2(floor(p));
+    uint x=coord(ij.x,width,cx),y=base+coord(ij.y,height,cy)*width;
+    uint a=w[y+x];
+    if(!linear)return vec4(unpack4(a));
+    uint x1=coord(ij.x+1,width,cx),y1=base+coord(ij.y+1,height,cy)*width;
+    uint b=w[y+x1],c=w[y1+x],d=w[y1+x1];
+    if(a==b && a==c && a==d)return vec4(unpack4(a));
+    vec2 f=p-vec2(ij);
+    vec4 top=lerp4(vec4(unpack4(a)),vec4(unpack4(b)),f.x);
+    vec4 bottom=lerp4(vec4(unpack4(c)),vec4(unpack4(d)),f.x);
+    return floor(lerp4(top,bottom,f.y)+0.5);
+}
+void sprite(uint j,uvec2 xy,inout uint color,inout uint depth){
+    uint flags=w[j+5],z=w[j+6],alpha=w[j+8];
+    uvec4 src=unpack4(w[j+7]);
+    if((flags&1)!=0){
+        uint i=(xy.y-w[j+2])*(w[j+3]-w[j+1])+xy.x-w[j+1];
+        uvec4 t=unpack4(w[j+10+i]);
+        src.rgb=min(uvec3(255),((src.rgb+1)*t.rgb*((flags&4)!=0?2u:1u))>>8);
+        if((flags&2)!=0)src.a=((src.a+1)*t.a)>>8;
+    }
+    if(!test(alpha,src.a&channel(alpha,2),channel(alpha,1))||!test(flags>>8,z,depth))return;
+    if((flags&16)!=0)depth=z;
+    if((flags&8)!=0){
+        uvec3 left=((2*src.rgb+1)*(2*src.a+1))>>10;
+        uvec3 right=((2*unpack4(color).rgb+1)*(2*(255-src.a)+1))>>10;
+        src.rgb=min(uvec3(255),left+right);
+    }
+    uint mask=w[j+9];
+    color=(rgb(src.rgb)&~mask)|(color&mask);
+}
+float f(uint i){return uintBitsToFloat(w[i]);}
+vec2 v2(uint i){return vec2(f(i),f(i+1));}
+vec4 col(uint i){return vec4(v2(i+6),v2(i+8));}
+float edge(vec2 a,vec2 b,vec2 p){
+    precise float e=(b.x-a.x)*(p.y-a.y)-(b.y-a.y)*(p.x-a.x);
+    return e;
+}
+bool inside(float e,vec2 a,vec2 b){
+    return e>0 || (e==0 && (a.y>b.y || (a.y==b.y && a.x<b.x)));
+}
+ivec3 factor(uint k,int a,uint fixedColor){
+    if(k==10)return ivec3(unpack4(fixedColor).rgb);
+    return ivec3(k==2?a:k==3?255-a:k==6?2*a:max(0,255-2*a));
+}
+void triangle(uint j,uint s,vec2 p,float scale,inout uint color,inout uint depth){
+    uint a=w[j+5],b=w[j+6],d=w[j+7];
+    precise vec2 A=v2(a)*scale,B=v2(b)*scale,D=v2(d)*scale;
+    float l=edge(B,D,p),m=edge(D,A,p),n=edge(A,B,p);
+    if(!inside(l,B,D)||!inside(m,D,A)||!inside(n,A,B))return;
+    precise vec3 h=vec3(l,m,n)/f(j+8);
+    precise float z=h.x*f(a+2)+h.y*f(b+2)+h.z*f(d+2);
+    if(z<0 || z>65535)return;
+    uint flags=w[s+4],op=w[s+5];
+    bool pass=test(flags>>8,uint(z),depth);
+    if(!pass && ((flags&1)==0 || (op&65535)==0))return;
+    precise vec4 value=h.x*col(a)+h.y*col(b)+h.z*col(d);
+    if(w[s]!=0){
+        precise vec3 q=h*vec3(f(a+3),f(b+3),f(d+3));
+        precise vec2 uv=(q.x*v2(a+4)+q.y*v2(b+4)+q.z*v2(d+4))*(1.0/(q.x+q.y+q.z));
+        value=(value+1)*texel(s,uv)*(1.0/256);
+    }else value+=0.5;
+    uvec4 src=uvec4(clamp(value,0,255));
+    uint alpha=w[s+6],mask=channel(alpha,2);
+    if(!test(alpha,src.a&mask,channel(alpha,1)&mask))return;
+    if((flags&2)!=0 && !test(w[s+7]&3,rgb(src.rgb)&w[s+9],w[s+8]&w[s+9]))return;
+    if((flags&1)!=0){
+        uint st=w[s+10],ref=channel(st,1),old=color>>24;
+        mask=channel(st,2);
+        bool ok=test(st,ref&mask,old&mask);
+        uint k=channel(op,!ok?0u:!pass?1u:2u);
+        uint v=k==1?0u:k==2?ref:k==3?old^255u:k==4?min(255u,old+1):k==5?(old>0?old-1:0u):old;
+        mask=w[s+11];
+        color=(color&0xffffff)|(((old&mask)|(v&~mask))<<24);
+        if(!ok)return;
+    }
+    if(!pass)return;
+    if((flags&4)!=0)depth=uint(z);
+    if((flags&8)!=0){
+        uint blend=w[s+12];
+        ivec3 x=ivec3(src.rgb)*factor(blend&15,int(src.a),w[s+13]);
+        ivec3 y=ivec3(unpack4(color).rgb)*factor((blend>>4)&15,int(src.a),w[s+14]);
+        src.rgb=uvec3(clamp(((blend>>8)==2?y-x:y+x)/255,0,255));
+    }
+    mask=w[s+15];
+    color=(rgb(src.rgb)&~mask)|(color&mask);
+}
+void main(){
+    uvec2 pixel=gl_GlobalInvocationID.xy;
+    uint scale=w[0];
+    uvec2 xy=pixel/scale;
+    uint index=xy.y*512+xy.x;
+    uint color=w[w[1]+index],depth=(w[w[2]+index/2]>>((index&1)*16))&65535;
+    uint bin=4+2*((xy.y>>3)*64+(xy.x>>3));
+    uint end=w[bin+1];
+    for(uint i=w[bin];i<end;i++){
+        uint j=w[i],kind=w[j];
+        if(xy.x<w[j+1]||xy.y<w[j+2]||xy.x>=w[j+3]||xy.y>=w[j+4])continue;
+        if(kind==0){
+            uint mask=w[j+5];
+            color=(color&~mask)|(w[j+6]&mask);
+            if(w[j+7]<=65535)depth=w[j+7];
+        }else if(kind==1)sprite(j,xy,color,depth);
+        else triangle(j,kind,vec2(pixel)+0.5,float(scale),color,depth);
+    }
+    // Packed 480-wide BGRA pages can be presented without a CPU swizzle.
+    uvec4 c=unpack4(color);
+    rgba[w[3]+pixel.y*480*scale+pixel.x]=rgb(c.bgr)|(color&0xff000000);
+}
